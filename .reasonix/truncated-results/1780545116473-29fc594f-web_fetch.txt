@@ -1,0 +1,1540 @@
+温湿度传感器 SHT3x-DIS 详解 &amp; FPGA驱动-CSDN博客
+https://blog.csdn.net/qq_43557686/article/details/129699941
+
+<!DOCTYPE html>
+
+温湿度传感器 SHT3x-DIS 详解 & FPGA驱动-CSDN博客
+
+温湿度传感器 SHT3x-DIS 详解 & FPGA驱动
+
+最新推荐文章于 2026-05-07 09:54:20 发布
+
+原创
+
+最新推荐文章于 2026-05-07 09:54:20 发布
+·
+4.9k 阅读
+
+·
+
+6
+
+·
+
+31
+
+·
+
+CC 4.0 BY-SA版权
+
+版权声明：本文为博主原创文章，遵循 CC 4.0 BY-SA 版权协议，转载请附上原文出处链接和本声明。
+
+文章标签：
+
+#fpga开发
+#驱动开发
+
+数字逻辑
+专栏收录该内容
+
+36 篇文章
+
+订阅专栏
+
+SHT3x-DIS是一款高精度的I2C接口温湿度传感器，支持不同重复性和时钟拉伸设置。其工作原理包括单次采集和周期采集模式，具备数据校验和时钟拉伸功能。文章还详细介绍了FPGA驱动实现，包括发送命令和获取数据的状态机以及复位和加热器控制。实机测试显示温度数据稳定，但湿度数据可能存在异常。
+
+该文章已生成可运行项目，预览并下载项目源码
+
+芯片简介
+
+  SHT3x-DIS 是一款温湿度传感器，I2C 接口，通信速度最高可达 1MHz，测量精度 ±1.5%RH, ±0.1∘C\pm 1.5\%\mathrm{RH},\ \pm 0.1^\circ C±1.5%RH, ±0.1∘C 。数字输出经过校准和线性化，并进行了温度补偿。
+
+SHT3x-DIS 内部结构及电路示意如上图，由于 SDA 与SCL 为开漏，因此须接上拉电阻。除此之外，SDA 与 SCL 应串联限流电阻。
+
+引脚说明：
+
+SDA
+
+  I2C 串行数据总线，双向，最高支持 1MHz1\rm MHz1MHz，大于 400kHz400\rm kHz400kHz 的通信需符合 I2C 快速模式标准。
+
+SCL
+
+  I2C 串行时钟总线，双向，支持在 0∼1MHz0\sim1\mathrm{MHz}0∼1MHz 间自由选择。
+
+nRESET
+
+  复位引脚，低电平有效，复位脉冲至少维持 1us 才能可靠地使芯片复位。若不使用建议悬空（芯片内部有 50kΩ50k\Omega50kΩ 的上拉电阻），或接 2kΩ2k\Omega2kΩ 以上的上拉电阻到 VDD。
+
+ALERT
+
+  告警引脚，当温湿度超过设置的阈值时，该引脚给出高电平。若不使用，必须悬空。（datasheet 提到告警阈值是可编程的，但是没看到给出设置的方法）
+
+ADDR
+
+  地址引脚，当该引脚接地时，设置 I2C 设备地址为 0x44，当该引脚拉高时，设置地址为 0x45。ADDR 引脚不可悬空，必须接地或接高电平。
+
+VDD
+
+  供电引脚，2.15V 到 5.5V。
+
+VSS
+
+  Ground。
+
+R
+
+  Reserved，无电气作用，接地。
+
+采样模式
+
+  SHT3x-DIS 支持 I2C 快速模式，最高 1MHz。向传感器发送命令后，至少 1ms 后才可发送下一条命令。
+
+  SH3x-DIS 的数据和命令都映射到 16bit 的地址空间，并使用 CRC 校验进行保护。16bit 命令已经包含了 3bit 的 CRC 校验和，同时传感器的每次数据接收与发送，均使用 8 位 CRC 校验。
+
+  当进行写操作时，必须提供 CRC 校验，SHT-3x-DIS 只接受具有正确校验和的数据；当进行读操作时，SHT3x-DIS 提供 8bit CRC 校验。
+
+  当芯片上电后，经过一段时间后（1ms@5V，1.5ms@2.4V）自动进入空闲状态，准备好接收指令。在未处在接收指令或测量状态时，芯片自动进入空闲状态，以实现节能。
+
+  测量通信序列由 7bit 设备地址，0 作为写入位，16bit 测量命令组成。传感器对每个字节的正确接收做出确认，在第 8 个 SCL 下降沿后给出 SDA=L 以示正确接收到了该字节。在接收完测量命令后，传感器开始测量湿度和温度。
+
+单次采集模式
+
+  该模式下，传感器每接收到一次测量命令，进行一次温湿度测量，温度和湿度均使用 16bit 数字量表示。
+
+  单次采集模式的 16bit 指令如下表所示
+
+可重复性（Repeatability）
+
+  可重复性影响采样的持续时间，重复性越高，测量时间越长（功耗越大），测量精度越高。三种可重复性下的测量时间以及对应的温湿度测量精度如下表
+
+时钟拉伸（Clock Stretching）
+
+  在 disable Clock Stretching 时，若 Master 发出读取报头时传感器尚未完成数据采样，将回复不确认 NACK （SDA=H）。
+
+  当 enable Clock Stretching 时，传感器相应读报头，随后下拉 SCL ，直到测量完成。一旦数据测量完成，传感器将释放 SCL，并传输测量数据。
+
+  两种时钟拉伸状态下的传输时序如上图，白色部分由微控制器给出，灰色部分由传感器给出。
+
+  上分支所示是 Clock Stretching disabled 的情况，若数据尚未完成采样，传感器 NACK 读报头；当数据准备好之后，Mater 需再次发送读报文头，传感器 ACK 读报文头，并依次给出温度、湿度数据。
+
+  下分支对应 Clock Stretching enabled 的情况，Master 只需要发出一次读报文头，若传感器数据尚未准备好，将 NACK 读报文头，并强制拉低 SCL 以终止数据传输，在数据准备好后释放 SCL，并随着 SCL 依次给出温度、湿度数据。
+
+  16bit 数字量与实际物理量的对应关系如下
+
+相对湿度
+
+RH=SRH216−1×100%
+RH=\frac{S_{RH}}{2^{16}-1}\times100\%
+RH=216−1SRH​​×100%
+
+温度
+
+T(∘C)=−45+175⋅ST216−1
+T(^\circ C)=-45+175\cdot\frac{S_T}{2^{16}-1}
+T(∘C)=−45+175⋅216−1ST​​
+
+周期采集模式
+
+  此模式下，一个测量命令将产生一个测量数据流，每个数据对由 16bit 温度和 16bit 湿度组成。
+
+周期采集命令
+
+  周期采集模式的命令如下
+
+表中 mps 表示每秒采集几次（measurement per second），有 0.5,1,2,4,10 mps0.5,1,2,4,10\ mps0.5,1,2,4,10 mps 共 5 种测量频率。周期采集模式下，没有 Clock Stretching。
+
+  周期采集模式还有一个 ART (accelerated response time) 模式，发出 ART 命令后，传感器将以 4Hz 的频率进行数据采集。
+
+读取周期采集数据
+
+  要读取数据，使用如下的读取时序（注意 Fetch Data Command 后没有停止信号 P，而是紧接着一个 restart 信号 S，随后给出读报文头）
+
+若传感器内没有数据，I2C 读取头将回应 NACK，通信停止。若有数据，将回应 ACK，并给出温湿度数据，读取完成后将清空数据存储器。
+
+终止周期采集模式
+
+  采用如下指令终止周期采集模式，回到 Single Shot 模式。恢复为单次采集模式至少要 1ms。
+
+复位 Reset
+
+  SHT3x-DIS 有如下几种复位方式：
+
+Interface Reset
+
+  接口复位，保持 SDA=H，切换 SCL 9次以上。该复位仅重置接口，不清空采样数据存储器。
+
+Soft Reset
+
+  软复位，通过发送命令进行复位，软复位将重置传感器，并重新加载校准数据。
+
+Reset through General Call
+
+  通过 I2C 一般呼叫模式产生复位，功能上与通过 nRESET 复位相同。这种复位会使挂载在同一根 I2C 总线上的所有支持一般呼叫的设备重置。一般呼叫的 I2C 序列如下
+
+Reset through the nReset Pin
+
+  拉低 nRESET 引脚至少 1us 可使 SHT3x-DIS 复位。
+
+Hard Reset
+
+  硬复位，下电后重新上电。
+
+加热器 Heater
+
+  SHT3x-DIS 内部有一个加热器，仅用于合理性验证（而不是为了什么保持传感器工作温度之类的），默认关闭。通过以下命令开关加热器。无法控制加热到多高温度，温度变化在几摄氏度（受环境影响）。
+
+状态寄存器
+
+  状态寄存器（16bit）包含关于加热器的运行状态、警报模式以及最后一个命令和最后一个写入序列的执行状态等信息。
+
+  读取状态寄存器的命令如下
+
+寄存器含义如下
+
+通过如下命令清空状态寄存器
+
+FPGA驱动实现
+
+SHT3x-DIS 驱动代码
+
+SHT3x_singleShot.v
+
+<code class="prism language-verilog">/* 
+* file : SHT3x_singleShot.v
+* author : 今朝无言
+* Lab : WHU-EIS-LMSWE
+* date : 2023-03-20
+* version : v1.0
+* description : SHT3x-DISn单采集模式 (Single Shot Mode)
+* Copyright © 2023 WHU-EIS-LMSWE, All Rights Reserved.
+*/
+module SHT3x_singleShot(
+input clk_1M, //4倍SCL，采用1MHz时钟，SCL_freq = 250kHz
+input rst_n,
+
+input samp_en, //上升沿有效
+output busy,
+output alert,
+
+output reg [15:0] T, //温度，数字量
+output reg [15:0] RH, //相对湿度，数字量
+
+inout SCL,
+inout SDA,
+input ALERT,
+output nRESET
+);
+// 物理量 <- 数字量
+// T(℃)=-45+175*S_T/65535
+// RH=S_RH/65535*100%
+
+localparam ADDR = 7'h44; //I2C设备地址
+localparam RW_W = 1'b0;
+localparam RW_R = 1'b1;
+localparam CMD_SINGLE_SHOT = 16'h2400; //Sigle Shot, High Repeatability, Clock Stretching Disabled
+
+//---------------------I2C Master State Define----------------------
+// I2C Master sub 状态定义
+localparam IDLE = 8'h01; //空闲，释放SCL/SDA
+localparam START = 8'h02; //起始，SCL=H，SDA=D
+localparam SEND_DATA = 8'h04; //发送数据
+localparam GET_DATA = 8'h08; //读取数据，释放SDA
+localparam CHECK_ACK = 8'h10; //检查SDA的ACK/NACK，释放SDA
+localparam ACK = 8'h20; //发出ACK，SDA=L
+localparam NACK = 8'h40; //发出NACK，SDA=H
+localparam STOP = 8'h80; //停止，SCL=H，SDA=R
+
+//------------------------SHT State Define-------------------------
+// ---Send Command---
+//IDLE,START,SEND_ADDR_W,CHECK_ACK1,SEND_COMMAND_MSB,CHECK_ACK2,SEND_COMMAND_LSB,CHECK_ACK3,STOP
+localparam C_IDLE = 8'h00;
+localparam C_START = 8'h01;
+localparam C_SEND_ADDR_W = 8'h02;
+localparam C_CHECK_ACK1 = 8'h03;
+localparam C_SEND_COMMAND_MSB = 8'h04;
+localparam C_CHECK_ACK2 = 8'h05;
+localparam C_SEND_COMMAND_LSB = 8'h06;
+localparam C_CHECK_ACK3 = 8'h07;
+localparam C_STOP = 8'h08;
+
+// ---Get Data---
+//IDLE,START,SEND_ADDR_R,CHECK_ACK,GET_T_MSB,ACK1,GET_T_LSB,ACK2,GET_CRC1,ACK3,
+//GET_RH_MSB,ACK4,GET_RH_LSB,ACK5,GET_CRC2,ACKH6,STOP
+localparam D_IDLE = 8'h10;
+localparam D_START = 8'h11;
+localparam D_SEND_ADDR_R = 8'h12;
+localparam D_CHECK_ACK = 8'h13;
+localparam D_GET_T_MSB = 8'h14;
+localparam D_ACK1 = 8'h15;
+localparam D_GET_T_LSB = 8'h16;
+localparam D_ACK2 = 8'h17;
+localparam D_GET_CRC1 = 8'h18;
+localparam D_ACK3 = 8'h19;
+localparam D_GET_RH_MSB = 8'h1a;
+localparam D_ACK4 = 8'h1b;
+localparam D_GET_RH_LSB = 8'h1c;
+localparam D_ACK5 = 8'h1d;
+localparam D_GET_CRC2 = 8'h1e;
+localparam D_ACK6 = 8'h1f;
+localparam D_STOP = 8'h20;
+
+// ---SHT3x state---
+localparam SHT_IDLE = 8'h01;
+localparam SHT_COMMAND_START = 8'h02; // IDLE -> START
+localparam SHT_SEND_COMMAND = 8'h04; // I2C busy, Send Command
+localparam SHT_SAMPLING = 8'h08; // wait 20ms
+localparam SHT_DATA_START = 8'h10; // IDLE -> START
+localparam SHT_GET_DATA = 8'h20; // I2C busy, Get Data
+localparam SHT_STOP = 8'h40; // T <- T_tmp, RH <- RH_tmp
+
+//------------------------------------------------------------------
+reg [7:0] I2C_state = IDLE; //该state输入I2C_Master_sub
+
+reg [7:0] SHT_state = SHT_IDLE;
+reg [7:0] SHT_next_state = SHT_IDLE;
+
+reg [7:0] C_state = C_IDLE;
+reg [7:0] C_next_state = C_IDLE;
+
+reg [7:0] D_state = D_IDLE;
+reg [7:0] D_next_state = D_IDLE;
+
+reg start_flag = 1'b0;
+reg C_start_flag = 1'b0;
+reg D_start_flag = 1'b0;
+
+reg [7:0] wrdat_buf = 8'd0;
+wire [7:0] rddat_tmp;
+wire check_ack;
+
+wire change_state;
+
+reg [15:0] T_tmp = 16'd0;
+reg [15:0] RH_tmp = 16'd0;
+
+//--------------------------state trans------------------------------
+always @(posedge change_state or negedge rst_n) begin
+if(~rst_n) begin
+SHT_state <= SHT_IDLE;
+end
+else begin
+SHT_state <= SHT_next_state;
+end
+end
+
+always @(posedge change_state) begin
+case(SHT_state)
+SHT_COMMAND_START, SHT_SEND_COMMAND: begin
+C_state <= C_next_state;
+end
+default: begin
+C_state <= C_state;
+end
+endcase
+end
+
+always @(posedge change_state) begin
+case(SHT_state)
+SHT_DATA_START, SHT_GET_DATA: begin
+D_state <= D_next_state;
+end
+default: begin
+D_state <= D_state;
+end
+endcase
+end
+
+//--------------------Send Command State Machine---------------------
+always @(*) begin
+case(C_state)
+C_IDLE: begin
+if(C_start_flag) begin
+C_next_state <= C_START;
+end
+else begin
+C_next_state <= C_IDLE;
+end
+end
+C_START: begin
+C_next_state <= C_SEND_ADDR_W;
+end
+C_SEND_ADDR_W: begin
+C_next_state <= C_CHECK_ACK1;
+end
+C_CHECK_ACK1: begin
+C_next_state <= C_SEND_COMMAND_MSB;
+end
+C_SEND_COMMAND_MSB: begin
+C_next_state <= C_CHECK_ACK2;
+end
+C_CHECK_ACK2: begin
+C_next_state <= C_SEND_COMMAND_LSB;
+end
+C_SEND_COMMAND_LSB: begin
+C_next_state <= C_CHECK_ACK3;
+end
+C_CHECK_ACK3: begin
+C_next_state <= C_STOP;
+end
+C_STOP: begin
+C_next_state <= C_IDLE;
+end
+default: begin
+C_next_state <= C_IDLE;
+end
+endcase
+end
+
+//----------------------Get Data State Machine-----------------------
+always @(*) begin
+case(D_state)
+D_IDLE: begin
+if(D_start_flag) begin
+D_next_state <= D_START;
+end
+else begin
+D_next_state <= D_IDLE;
+end
+end
+D_START: begin
+D_next_state <= D_SEND_ADDR_R;
+end
+D_SEND_ADDR_R: begin
+D_next_state <= D_CHECK_ACK;
+end
+D_CHECK_ACK: begin
+D_next_state <= D_GET_T_MSB;
+end
+D_GET_T_MSB: begin
+D_next_state <= D_ACK1;
+end
+D_ACK1: begin
+D_next_state <= D_GET_T_LSB;
+end
+D_GET_T_LSB: begin
+D_next_state <= D_ACK2;
+end
+D_ACK2: begin
+D_next_state <= D_GET_CRC1;
+end
+D_GET_CRC1: begin
+D_next_state <= D_ACK3;
+end
+D_ACK3: begin
+D_next_state <= D_GET_RH_MSB;
+end
+D_GET_RH_MSB: begin
+D_next_state <= D_ACK4;
+end
+D_ACK4: begin
+D_next_state <= D_GET_RH_LSB;
+end
+D_GET_RH_LSB: begin
+D_next_state <= D_ACK5;
+end
+D_ACK5: begin
+D_next_state <= D_GET_CRC2;
+end
+D_GET_CRC2: begin
+D_next_state <= D_ACK6;
+end
+D_ACK6: begin
+D_next_state <= D_STOP;
+end
+D_STOP: begin
+D_next_state <= D_IDLE;
+end
+default: begin
+D_next_state <= D_IDLE;
+end
+endcase
+end
+
+//----------------------I2C State Machine-----------------------
+always @(*) begin
+case({C_state,D_state})
+{C_IDLE, D_IDLE}: begin
+I2C_state <= IDLE;
+end
+
+//---Send Command---
+{C_START, D_IDLE}: begin
+I2C_state <= START;
+end
+{C_SEND_ADDR_W, D_IDLE}: begin
+I2C_state <= SEND_DATA;
+end
+{C_CHECK_ACK1, D_IDLE}: begin
+I2C_state <= CHECK_ACK;
+end
+{C_SEND_COMMAND_MSB, D_IDLE}: begin
+I2C_state <= SEND_DATA;
+end
+{C_CHECK_ACK2, D_IDLE}: begin
+I2C_state <= CHECK_ACK;
+end
+{C_SEND_COMMAND_LSB, D_IDLE}: begin
+I2C_state <= SEND_DATA;
+end
+{C_CHECK_ACK3, D_IDLE}: begin
+I2C_state <= CHECK_ACK;
+end
+{C_STOP, D_IDLE}: begin
+I2C_state <= STOP;
+end
+
+//---Get Data---
+{C_IDLE, D_START}: begin
+I2C_state <= START;
+end
+{C_IDLE, D_SEND_ADDR_R}: begin
+I2C_state <= SEND_DATA;
+end
+{C_IDLE, D_CHECK_ACK}: begin
+I2C_state <= CHECK_ACK;
+end
+{C_IDLE, D_GET_T_MSB}: begin
+I2C_state <= GET_DATA;
+end
+{C_IDLE, D_ACK1}: begin
+I2C_state <= ACK;
+end
+{C_IDLE, D_GET_T_LSB}: begin
+I2C_state <= GET_DATA;
+end
+{C_IDLE, D_ACK2}: begin
+I2C_state <= ACK;
+end
+{C_IDLE, D_GET_CRC1}: begin
+I2C_state <= GET_DATA;
+end
+{C_IDLE, D_ACK3}: begin
+I2C_state <= ACK;
+end
+{C_IDLE, D_GET_RH_MSB}: begin
+I2C_state <= GET_DATA;
+end
+{C_IDLE, D_ACK4}: begin
+I2C_state <= ACK;
+end
+{C_IDLE, D_GET_RH_LSB}: begin
+I2C_state <= GET_DATA;
+end
+{C_IDLE, D_ACK5}: begin
+I2C_state <= ACK;
+end
+{C_IDLE, D_GET_CRC2}: begin
+I2C_state <= GET_DATA;
+end
+{C_IDLE, D_ACK6}: begin
+I2C_state <= ACK;
+end
+{C_IDLE, D_STOP}: begin
+I2C_state <= STOP;
+end
+
+default: begin
+I2C_state <= IDLE;
+end
+endcase
+end
+
+//--------------------------SHT State Machine--------------------------
+always @(*) begin
+case(SHT_state)
+SHT_IDLE: begin
+if(start_flag) begin
+SHT_next_state <= SHT_COMMAND_START;
+end
+else begin
+SHT_next_state <= SHT_IDLE;
+end
+end
+SHT_COMMAND_START: begin
+SHT_next_state <= SHT_SEND_COMMAND;
+end
+SHT_SEND_COMMAND: begin
+if(C_state==C_IDLE) begin
+SHT_next_state <= SHT_SAMPLING;
+end
+else begin
+SHT_next_state <= SHT_SEND_COMMAND;
+end
+end
+SHT_SAMPLING: begin
+if(~delay_busy) begin
+SHT_next_state <= SHT_DATA_START;
+end
+else begin
+SHT_next_state <= SHT_SAMPLING;
+end
+end
+SHT_DATA_START: begin
+SHT_next_state <= SHT_GET_DATA;
+end
+SHT_GET_DATA: begin
+if(D_state==D_IDLE) begin
+SHT_next_state <= SHT_STOP;
+end
+else begin
+SHT_next_state <= SHT_GET_DATA;
+end
+end
+SHT_STOP: begin
+SHT_next_state <= SHT_IDLE;
+end
+default: begin
+SHT_next_state <= SHT_IDLE;
+end
+endcase
+end
+
+//---------------------------I2C Master sub----------------------------
+I2C_Master_sub I2C_Master_sub_inst(
+.clk (clk_1M),
+
+.wrdat_buf (wrdat_buf),
+.rddat_tmp (rddat_tmp),
+.check_ack (check_ack),
+
+.SCL (SCL),
+.SDA (SDA),
+
+.change_state (change_state),
+.state (I2C_state)
+);
+
+//---------------------------Delay----------------------------
+reg delay_en = 1'b0;
+wire delay_busy;
+
+monostable_flipflop #(.Width(32))
+monostable_flipflop_inst(
+.clk (clk_1M),
+.rst_n (1'b1),
+
+.delay_N (32'd100_000), //delay 100ms
+.reset_N (1'b1),
+
+.in (delay_en),
+.out (delay_busy)
+);
+
+//------------------------------Control-------------------------------
+
+// ---samp_en edge detect---
+reg samp_en_d0;
+reg samp_en_d1;
+wire samp_en_pe;
+
+always @(posedge clk_1M) begin
+samp_en_d0 <= samp_en;
+samp_en_d1 <= samp_en_d0;
+end
+
+assign samp_en_pe = samp_en_d0 & (~samp_en_d1);
+
+// ---start flag---
+//启动samp进程
+always @(posedge clk_1M) begin
+if(samp_en_pe && ~busy) begin
+start_flag <= 1'b1;
+end
+else if(SHT_state == SHT_COMMAND_START) begin
+start_flag <= 1'b0;
+end
+else begin
+start_flag <= start_flag;
+end
+end
+
+// ---busy---
+assign busy = (SHT_state==SHT_IDLE)? 1'b0 : 1'b1;
+
+// ---Send Command start flag---
+always @(*) begin
+case(SHT_state)
+SHT_COMMAND_START: begin
+C_start_flag <= 1'b1;
+end
+default: begin
+C_start_flag <= 1'b0;
+end
+endcase
+end
+
+// ---Get Data start flag---
+always @(*) begin
+case(SHT_state)
+SHT_DATA_START: begin
+D_start_flag <= 1'b1;
+end
+default: begin
+D_start_flag <= 1'b0;
+end
+endcase
+end
+
+// ---delay_en---
+always @(*) begin
+if(C_state==C_STOP) begin
+delay_en <= 1'b1;
+end
+else begin
+delay_en <= 1'b0;
+end
+end
+
+// ---T_tmp---
+always @(posedge clk_1M) begin
+case(D_state)
+D_START: begin
+T_tmp <= 16'd0;
+end
+D_ACK1: begin
+T_tmp[15:8] <= rddat_tmp;
+end
+D_ACK2: begin
+T_tmp[7:0] <= rddat_tmp;
+end
+default: begin
+T_tmp <= T_tmp;
+end
+endcase
+end
+
+// ---RH_tmp---
+always @(posedge clk_1M) begin
+case(D_state)
+D_START: begin
+RH_tmp <= 16'd0;
+end
+D_ACK4: begin
+RH_tmp[15:8] <= rddat_tmp;
+end
+D_ACK5: begin
+RH_tmp[7:0] <= rddat_tmp;
+end
+default: begin
+RH_tmp <= RH_tmp;
+end
+endcase
+end
+
+// ---wrdat_buf---
+always @(posedge clk_1M) begin
+case({C_state, D_state})
+{C_IDLE, D_IDLE}: begin
+wrdat_buf <= 8'd0;
+end
+{C_START, D_IDLE}: begin
+wrdat_buf <= {ADDR, RW_W};
+end
+{C_CHECK_ACK1, D_IDLE}: begin
+wrdat_buf <= CMD_SINGLE_SHOT[15:8];
+end
+{C_CHECK_ACK2, D_IDLE}: begin
+wrdat_buf <= CMD_SINGLE_SHOT[7:0];
+end
+{C_CHECK_ACK3, D_IDLE}: begin
+wrdat_buf <= 8'd0;
+end
+{C_IDLE, D_START}: begin
+wrdat_buf <= {ADDR, RW_R};
+end
+{C_IDLE, D_CHECK_ACK}: begin
+wrdat_buf <= 8'd0;
+end
+default: begin
+wrdat_buf <= wrdat_buf;
+end
+endcase
+end
+
+// ---T/RH---
+always @(posedge clk_1M) begin
+case(SHT_state)
+SHT_STOP: begin
+T <= T_tmp; //缓存T/RH，给出稳定的输出结果
+RH <= RH_tmp;
+end
+default: begin
+T <= T;
+RH <= RH;
+end
+endcase
+end
+
+//-------------------------alert & nReset----------------------------
+assign alert = ALERT;
+assign nRESET = 1'b1;
+
+endmodule
+</code>
+
+I2C_Master_sub.v
+
+  该模块是 I2C Master 的 SCL/SDA 状态输出控制模块，关于 I2C 如何使用 Verilog 实现详见我之前的博文
+
+<code class="prism language-verilog">/* 
+* file : I2C_Master_sub.v
+* author : 今朝无言
+* Lab : WHU-EIS-LMSWE
+* date : 2023-03-19
+* version : v1.0
+* description : I2C master 的 SDA/SCL 控制模块（通过 state）
+*/
+module I2C_Master_sub(
+input clk, //4倍SCL
+
+input [7:0] wrdat_buf,
+output reg [7:0] rddat_tmp,
+output reg check_ack, //检查Slave给出的ACK信号，若为NACK，输出一个高电平脉冲
+
+inout SCL,
+inout SDA,
+
+output reg change_state, //上升沿时 top 模块应执行 state <- next_state
+input [7:0] state
+);
+
+localparam IDLE = 8'h01; //空闲，释放SCL/SDA
+localparam START = 8'h02; //起始，SCL=H，SDA=D
+localparam SEND_DATA = 8'h04; //发送数据
+localparam GET_DATA = 8'h08; //读取数据，释放SDA
+localparam CHECK_ACK = 8'h10; //检查SDA的ACK/NACK，释放SDA
+localparam ACK = 8'h20; //发出ACK，SDA=L
+localparam NACK = 8'h40; //发出NACK，SDA=H
+localparam STOP = 8'h80; //停止，SCL=H，SDA=R
+
+reg SCL_link = 1'b0;
+reg SDA_link = 1'b0;
+
+reg SCL_buf = 1'b1; //o_buf
+reg SDA_buf = 1'b1;
+
+wire SCL_ibuf; //i_buf
+wire SDA_ibuf;
+
+reg [3:0] bit_cnt = 4'd15;
+
+//----------------------IO_BUF-----------------------------
+//IOBUF for SCL
+IOBUF IOBUF_SCL(
+.O (SCL_ibuf), // Buffer的输出，接采集信号
+.IO (SCL), // connect directly to top-level port
+.I (SCL_buf), // Buffer的输入，接要输出到FPGA外的信号
+.T (~SCL_link) // =1时，O <- IO；=0时，IO <- I
+);
+
+//IOBUF for SDA
+IOBUF IOBUF_SDA(
+.O (SDA_ibuf),
+.IO (SDA),
+.I (SDA_buf),
+.T (~SDA_link)
+);
+
+//---------------------clk div-----------------------------
+//将一个SCL周期划分为4份，便于逻辑实现
+reg [1:0] clk_cnt = 2'd0;
+
+always @(posedge clk) begin
+clk_cnt <= clk_cnt + 1'b1;
+end
+
+//---------------------SCL_link-----------------------------
+always @(posedge clk) begin
+case(state)
+IDLE: begin
+SCL_link <= 1'b0;
+end
+START, SEND_DATA, GET_DATA, CHECK_ACK, ACK, NACK, STOP: begin
+SCL_link <= 1'b1;
+end
+default: begin
+SCL_link <= 1'b0;
+end
+endcase
+end
+
+//---------------------SDA_link-----------------------------
+always @(posedge clk) begin
+case(state)
+IDLE, GET_DATA, CHECK_ACK: begin
+SDA_link <= 1'b0;
+end
+START, SEND_DATA, ACK, NACK, STOP: begin
+SDA_link <= 1'b1;
+end
+default: begin
+SDA_link <= 1'b0;
+end
+endcase
+end
+
+//---------------------SCL_buf-----------------------------
+always @(posedge clk) begin
+case(state)
+IDLE: begin //1111
+SCL_buf <= 1'b1;
+end
+START: begin //1110
+case(clk_cnt)
+2'd0, 2'd1, 2'd2: begin
+SCL_buf <= 1'b1;
+end
+2'd3: begin
+SCL_buf <= 1'b0;
+end
+default: ;
+endcase
+end
+STOP: begin //0111
+case(clk_cnt)
+2'd1, 2'd2, 2'd3: begin
+SCL_buf <= 1'b1;
+end
+2'd0: begin
+SCL_buf <= 1'b0;
+end
+default: ;
+endcase
+end
+SEND_DATA, GET_DATA, CHECK_ACK, ACK, NACK: begin //0110
+case(clk_cnt)
+2'd1, 2'd2: begin
+SCL_buf <= 1'b1;
+end
+2'd0, 2'd3: begin
+SCL_buf <= 1'b0;
+end
+default: ;
+endcase
+end
+default: begin //1111
+SCL_buf <= 1'b1;
+end
+endcase
+end
+
+//---------------------bit_cnt-----------------------------
+always @(posedge clk) begin
+case(state)
+SEND_DATA, GET_DATA: begin
+case(clk_cnt)
+2'd2: begin
+bit_cnt <= bit_cnt - 1'b1;
+end
+default: ;
+endcase
+end
+START, ACK, NACK, CHECK_ACK: begin
+bit_cnt <= 4'd7;
+end
+default: begin
+bit_cnt <= 4'd15;
+end
+endcase
+end
+
+//--------------------rddat_tmp----------------------------
+always @(posedge clk) begin
+case(state)
+GET_DATA: begin
+case(clk_cnt)
+2'd1: begin
+rddat_tmp[bit_cnt] <= SDA_ibuf;
+end
+default: ;
+endcase
+end
+default: begin
+rddat_tmp <= rddat_tmp;
+end
+endcase
+end
+
+//--------------------check_ack----------------------------
+always @(posedge clk) begin
+case(state)
+CHECK_ACK: begin
+case(clk_cnt)
+2'd1: begin
+check_ack <= SDA_ibuf;
+end
+default: begin
+check_ack <= check_ack;
+end
+endcase
+end
+default: begin
+check_ack <= 0;
+end
+endcase
+end
+
+//---------------------SDA_buf-----------------------------
+always @(posedge clk) begin
+case(state)
+IDLE: begin
+SDA_buf <= 1'b1;
+end
+START: begin //1100，从而在SCL=H时，产生SDA=D
+case(clk_cnt)
+2'd0, 2'd1: begin
+SDA_buf <= 1'b1;
+end
+2'd2, 2'd3: begin
+SDA_buf <= 1'b0;
+end
+default: ;
+endcase
+end
+SEND_DATA: begin //在clk_cnt=0给出数据，从而在clk_cnt=1,2时(SCL=H)保持SDA的稳定
+case(clk_cnt)
+2'd0: begin
+SDA_buf <= wrdat_buf[bit_cnt];
+end
+default: ;
+endcase
+end
+GET_DATA: begin
+SDA_buf <= 1'b1;
+end
+CHECK_ACK: begin
+SDA_buf <= 1'b0;
+end
+ACK: begin
+SDA_buf <= 1'b0;
+end
+NACK: begin
+SDA_buf <= 1'b1;
+end
+STOP: begin //0011，从而在SCL=H时，产生SDA=R
+case(clk_cnt)
+2'd0, 2'd1: begin
+SDA_buf <= 1'b0;
+end
+2'd2, 2'd3: begin
+SDA_buf <= 1'b1;
+end
+default: ;
+endcase
+end
+default: begin
+SDA_buf <= 1'b1;
+end
+endcase
+end
+
+//-------------------change_state---------------------------
+always @(posedge clk) begin
+case(state)
+IDLE, ACK, NACK, CHECK_ACK, STOP: begin
+case(clk_cnt)
+2'd3: begin
+change_state <= 1'b1;
+end
+default: begin
+change_state <= 1'b0;
+end
+endcase
+end
+SEND_DATA, GET_DATA: begin
+case(bit_cnt)
+4'd15: begin
+case(clk_cnt)
+2'd3: begin
+change_state <= 1'b1;
+end
+default: begin
+change_state <= 1'b0;
+end
+endcase
+end
+default: begin
+change_state <= 1'b0;
+end
+endcase
+end
+default: begin
+case(clk_cnt)
+2'd3: begin
+change_state <= 1'b1;
+end
+default: begin
+change_state <= 1'b0;
+end
+endcase
+end
+endcase
+end
+
+endmodule
+</code>
+
+monostable_flipflop.v
+
+  单稳态电路，用于实现延时。单采集模式下，Sampling 阶段会持续 20 ms 左右，期间 SHT3x-DIS 会 NACK 读请求头
+
+<code class="prism language-verilog">/* 
+* file : monostable_flipflop.v
+* author : 今朝无言
+* Lab : WHU-EIS-LMSWE
+* date : 2023-03-19
+* version : v1.0
+* description : 单稳态触发器
+*/
+module monostable_flipflop(
+input clk,
+input rst_n,
+
+input [Width-1:0] delay_N,
+input reset_N,
+
+input in,
+input out
+);
+parameter Width = 32;
+
+reg [Width-1:0] delay_N_buf = 1;
+reg [Width-1:0] cnt = 0;
+
+always @(posedge clk or posedge reset_N) begin
+if(reset_N) begin
+delay_N_buf <= delay_N;
+end
+else begin
+delay_N_buf <= delay_N_buf;
+end
+end
+
+reg in_d0;
+reg in_d1;
+wire in_pe;
+
+assign in_pe = in_d0 & (~in_d1);
+
+always @(posedge clk) begin
+in_d0 <= in;
+in_d1 <= in_d0;
+end
+
+always @(posedge clk or negedge rst_n) begin
+if(~rst_n) begin
+cnt <= 0;
+end
+else if(in_pe) begin
+cnt <= delay_N_buf;
+end
+else if(cnt > 0) begin
+cnt <= cnt - 1'b1;
+end
+else begin
+cnt <= cnt;
+end
+end
+
+assign out = (|cnt)? 1 : 0;
+
+endmodule
+</code>
+
+实机测试结果
+
+  笔者的 SHT35-DIS 芯片湿度采集似乎有问题，一直在跳变，温度采集是很稳定的，大概在 30∘C30^\circ C30∘C ，这是由于传感器芯片靠近 FPGA 的缘故。后来外接 SHT30-DIS 型号的温湿度芯片，测试结果正常（53%，22.5∘C22.5^\circ C22.5∘C）。
+
+参考文献
+
+[1] Sensirion_Humidity_Sensors_SHT3x_Datasheet_digital.pdf
+
+本文章已经生成可运行项目 一键运行
+
+生成项目
+
+关注博主即可阅读全文
+
+确定要放弃本次机会？
+
+福利倒计时
+
+:
+
+:
+
+立减 ¥
+
+普通VIP年卡可用
+
+立即使用
+
+今朝无言
+
+关注
+关注
+
+6
+
+点赞
+
+踩
+
+31
+
+收藏
+
+觉得还不错?
+
+一键收藏
+
+知道了
+
+6
+
+评论
+
+分享
+
+复制链接
+
+分享到 QQ
+
+分享到新浪微博
+
+扫一扫
+
+打赏
+
+打赏
+
+打赏
+
+举报
+
+举报
+
+专栏目录
+
+SHT3x-DIS-温度湿度传感器-DFN-中文数据手册.pdf
+
+06-17
+
+SHT3x-DIS-温度湿度传感器-DFN-中文数据手册
+
+SHT3X温湿度传感器中文手册
+
+02-24
+
+SHT3X温湿度传感器中文手册
+
+6 条评论
+您还未登录，请先
+登录
+后发表或查看评论
+
+外设驱动库开发笔记11：SHT3x系列温湿度传感器驱动
+
+木南创智
+
+08-02
+
+3831
+
+在我们的产品中经常会遇到温湿度检测的需求。可以用于检测温湿度的传感器元件也有很多。我们经常使用的SHT各系列数字温湿度传感器来实现应用需求。在这里我们将设计并实现SHT3x系列温湿度传感器的驱动。
+
+1、功能概述
+
+SHT3x系列温湿度传感器是适用于各种应用的高品质湿度传感器。SHT3x温湿度传感器系列结合了多种功能和各种接口适合各类应用。
+
+1.1、硬件描述
+
+SHT3x建立在全新和优化的CMOSens&reg;芯片之上，进一步提高了产品可靠性和精度规格。SHT3x提供了一系列新功能，如增强信号处理、两个独特和用
+
+STM32读取SHT3x系列温湿度传感器，标准库和HAL库
+
+zeruns
+
+01-04
+
+3853
+
+STM32读取SHT3x系列(SHT30、SHT31、SHT35)温湿度传感器的数据并显示在0.96寸OLED屏上。
+
+SHT3x-DIS I2C时序深度解析与FPGA状态机驱动设计
+
+weixin_30727835的博客
+
+04-20
+
+423
+
+本文深入解析SHT3x-DIS温湿度传感器的I2C通信协议与FPGA驱动设计，详细讲解单次/周期采集模式时序、CRC校验算法实现及状态机架构。针对实际开发中的时钟拉伸、信号完整性等关键问题提供解决方案，帮助开发者高效完成高精度环境监测系统设计。
+
+SHT3x-DIS驱动及应用详解（附源码和手册）
+
+热门推荐
+
+oyzy_Sean的篝火
+
+12-22
+
+1万+
+
+文章目录一、电路组成二、通讯指令说明（一）、单次获取数据指令（二）、周期获取数据指令1、配置模式2、读取数据（三）、加快响应时间指令（四）、停止周期读取数据指令（五）、复位1、IIC接口复位2、软复位/重新初始化3、一般呼叫复位指令4、通过nRESET引脚复位5、硬复位（六）、加热器开启/关闭指令（七）、读取状态寄存器（八）、CRC校验（九）、转换温湿度数据三、代码（一）、IIC程序1、iic.c...
+
+藏经阁（五）温湿度传感器 SHT3x-DIS 手册 解析
+
+weixin_43564241的博客
+
+03-10
+
+2365
+
+湿度和温度传感器完全校准，线性化
+温度补偿数字输出供电电压范围宽，从2.4 V到5.5 VI2C接口
+通讯速度可达1MHz和两个用户可选地址
+典型精度+ 2% RH和+ 0.3&deg;C非常快的启动和测量时间微型8针DFN包
+
+Arduino、ESP32驱动SHT3x数字温湿度传感器（温湿度传感器）
+
+不脱发的程序猿
+
+11-27
+
+1776
+
+SHT30是SHT2x系列温湿度传感器的新一代继承者，在SHT3x系列中属于入门版，进一步提高了产品可靠性和精度规格，如增强信号处理和一个可编程温湿度极限的报警模式，以及高达1 MHz的通信速度。
+
+告别Arduino！用FPGA驱动SHT3x温湿度传感器，手把手教你实现I2C时序（附Verilog代码）
+
+weixin_30787531的博客
+
+05-03
+
+178
+
+本文详细介绍了如何使用FPGA驱动SHT3x温湿度传感器，通过构建I2C控制器实现精确的时序控制。文章包含硬件设计基础、I2C协议状态机设计、SHT3x驱动实现详解以及时序约束与调试技巧，并附有完整的Verilog代码示例，帮助开发者快速掌握FPGA与SHT3x-DIS的高效通信。
+
+用FPGA玩转SHT3x-DIS：不止于单次采集，实现周期模式与ART加速响应
+
+最新发布
+
+weixin_26854829的博客
+
+05-07
+
+157
+
+本文深入探讨了如何利用FPGA驱动SHT3x-DIS温湿度传感器，实现周期模式与ART加速响应技术。通过详细的Verilog代码示例和架构设计，展示了如何突破单次采集限制，提升数据获取效率，适用于工业控制、医疗监测等高实时性场景。文章还提供了I2C通信优化、错误处理机制等实用技巧，帮助开发者充分发挥FPGA与SHT3x-DIS的性能潜力。
+
+手把手教你用FPGA驱动SHT30/SHT35温湿度传感器（附Verilog代码）
+
+weixin_30315435的博客
+
+05-05
+
+161
+
+本文详细介绍了如何使用FPGA驱动SHT30/SHT35温湿度传感器，包括硬件连接、I2C协议适配、状态机设计和Verilog代码实现。重点解析了SHT3x-DIS传感器的特殊时序要求和CRC校验处理，提供可直接复用的模块化代码，帮助开发者快速构建高精度温湿度监测系统。
+
+物联网AI MicroPython传感器学习 之 SHT3X温湿度传感器
+
+weixin_39363464的博客
+
+10-31
+
+875
+
+Sensirion SHT3x-DIS湿度和温度传感器基于CMOSens&reg;传感器芯片，更加智能、可靠，精度更高。SHT3x-DIS具有增强的信号处理能力、两个独特的用户可选I2C地址，通信速度高达1MHz。
+
+详解Sensorion SHT3x湿度和温度传感器与其Arduino库：从构造函数到应用
+
+m0_57781768的博客
+
+09-25
+
+843
+
+Sensorion SHT3x系列传感器是一组高度集成的湿度和温度传感器，具有优越的长时间稳定性和健壮的设计。其中，SHT30、SHT31和SHT35是其最受欢迎的型号。这些传感器主要适用于家庭自动化、气象站、健康监测和其他众多应用。对于Arduino爱好者和开发者来说，使用SHT3x系列传感器与Arduino通信并获取其数据显得尤为重要。为了简化开发流程，特别为Arduino平台设计了一个C++库，使得与这些传感器的交互变得简单明了。
+
+SHT3x-DIS驱动及应用详解
+
+撞上电子
+
+01-02
+
+688
+
+SHT3x-DIS是Sensirion新一代的温湿度传感器，精度为&plusmn;2%RH和&plusmn;0.3℃，输入电压范围从2.4V到5.5V，采用IIC总线接口，速率可达1MHz。测量温湿度范围分别为是-40℃ ~ 125℃和0 ~ 100%。一、电路组成从下图可以看到SHT3x内部集成了湿度传感器和温度传感器，通过ADC采样输入到数据处理和线性化单元，同时带有校正储存器，处理环境对器件测量的影响。通过数字接口II...
+
+STM32获取SHT3X温湿度芯片数据
+
+11-11
+
+1530
+
+SHT3X是Sensirion公司推出的一款高精度、完全校准的温湿度传感器，基于CMOSens技术。它提供了线性化、温度补偿的数字输出，具有宽电源电压范围、高速I2C接口以及可选的地址设置等特点。高精度：SHT3X提供了高精度的温湿度测量，湿度误差在&plusmn;3%（SHT30）或&plusmn;2%（SHT31）以内，温度误差在&plusmn;0.3℃（SHT30）或&plusmn;0.2℃（SHT31）以内。宽电源电压范围：SHT3X的供电电压范围宽达2.4V至5.5V，确保了与各种组装情况的兼容性。高速I2C接口。
+
+ESP8266-Arduino编程实例-SHT3x温度湿度传感器驱动
+
+视觉与物联智能
+
+08-28
+
+1190
+
+新的数字 SHT3x 湿度传感器系列将传感器技术提升到一个新的水平。 作为 SHT2x 系列的继任者，它决心为湿度传感设定下一个行业标准。 SHT3x 湿度传感器系列包括带有 SHT30 湿度传感器的低成本版本、带有 SHT31 湿度传感器的标准版本和带有 SHT35 湿度传感器的高端版本。 SHT3x 湿度传感器系列结合了多种功能和各种接口（I2C、模拟电压输出）以及应用友好、非常宽的工作电压范围（2.15 至 5.5 V）。 SHT3x 湿度传感器有大容量和小容量可供选择。...
+
+Nordic 蓝牙芯片上开发 SHT3x系列温湿度传感器
+
+白浪的博客
+
+02-03
+
+4107
+
+第1部分 SHT31传感器介绍
+
+1.1芯片简介
+
+SHT3X系列是由瑞士Sensirion生产的高精度温湿度传感器，也是Sensirion公司目前主打的温湿度传感器系列。现在网上常见的相关资料调试的基本上以SHT30为主，SHT31则较少。本次开发用的是更高级的SHT35系列。
+
+这次采用的SHT35传感器允许宽电压...
+
+软件I2C sht3x温湿度传感器 学习过程记录
+
+darcsdn
+
+02-21
+
+4380
+
+软件I2C sht3x温湿度传感器
+
+
+Datasheet SHT3x-DIS 官网数据手册的阅读
+embedded-sht 例程
+
+
+Datasheet SHT3x-DIS
+
+
+这里没什么好说的，电压，协议，精度，封装之类的。
+直接跳过，到影响整体方案的地方。。。
+
+
+
+时间上的问题，高精度的情况下典型值要12.5ms,其实在官方给的例程中则选用的是最大值15ms，相应精度的发送命令不同。（软件...
+
+STM32CubeIDE之SHT3X温湿度传感器移植HAL库
+
+qq_47736089的博客
+
+05-09
+
+2264
+
+有了前面的OLED的学习，这个学习起来也很快。
+
+分以下几步走
+
+1.你要有个温度传感器，SHT3X这个型号的，因为我要讲这个
+
+2.你要有个STM32开发板（我用的是STM32L431RCT）
+
+3.顺便找台电脑下载一个STM32CubeIDE
+
+4.简单的找一个SHT3X的驱动，我是去某宝嫖的，一般卖这个的都有，这个驱动分两个文件，是.c和.h的，我直接把这两个放在下边
+
+读了我上一篇的人，看这个应该很熟悉吧，一样的套路，学习方法是一样的，你就照搬就行
+
+下面是sht3x.c的原文档，里面有个CRC..
+
+评论 6
+
+被折叠的 条评论
+为什么被折叠?
+
+到【灌水乐园】发言 
+
+查看更多评论
+
+添加红包
+
+祝福语
+
+请填写红包祝福语或标题
+
+红包数量
+
+个
+
+红包个数最小为10个
+
+红包总金额
+
+元
+
+红包金额最低5元
+
+余额支付
+
+当前余额3.43元
+前往充值 >
+
+需支付：10.00元
+
+取消
+确定
+
+下一步
+
+知道了
+
+成就一亿技术人!
+
+hope_wisdom
+发出的红包
+
+打赏作者
+
+今朝无言
+
+你的鼓励将是我创作的最大动力
+
+¥1
+¥2
+¥4
+¥6
+¥10
+¥20
+
+扫码支付：¥1
+
+获取中
+
+扫码支付
+
+您的余额不足，请更换扫码支付或充值
+
+打赏作者
+
+实付元
+
+使用余额支付
+
+点击重新获取
+
+扫码支付
+
+钱包余额
+0
+
+抵扣说明：
+
+1.余额是钱包充值的虚拟货币，按照1:1的比例进行支付金额的抵扣。
+
+2.余额无法直接购买下载，可以购买VIP、付费专栏及课程。
+
+余额充值

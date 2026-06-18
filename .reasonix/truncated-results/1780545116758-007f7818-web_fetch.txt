@@ -1,0 +1,514 @@
+SHT3x-DIS驱动及应用详解（附源码和手册） - 灰信网（软件开发博客聚合）
+https://www.freesion.com/article/8922916108/
+
+<!DOCTYPE HTML>
+
+
+SHT3x-DIS驱动及应用详解（附源码和手册） - 灰信网（软件开发博客聚合）
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+SHT3x-DIS驱动及应用详解（附源码和手册）
+
+
+
+标签： 传感器
+
+
+
+
+
+
+
+
+
+文章目录
+
+一、电路组成
+
+二、通讯指令说明
+
+（一）、单次获取数据指令
+
+（二）、周期获取数据指令
+
+1、配置模式
+
+2、读取数据
+
+（三）、加快响应时间指令
+
+（四）、停止周期读取数据指令
+
+（五）、复位
+
+1、IIC接口复位
+
+2、软复位/重新初始化
+
+3、一般呼叫复位指令
+
+4、通过nRESET引脚复位
+
+5、硬复位
+
+（六）、加热器开启/关闭指令
+
+（七）、读取状态寄存器
+
+（八）、CRC校验
+
+（九）、转换温湿度数据
+
+三、代码
+
+（一）、IIC程序
+
+1、iic.c
+
+2、iic.h
+
+（二）、SHT30程序
+
+1、sht30.c
+
+2、sht30.h
+
+SHT3x-DIS手册链接
+
+SHT3x-DIS是Sensirion新一代的温湿度传感器，精度为&plusmn;2%RH和&plusmn;0.3℃，输入电压范围从2.4V到5.5V，采用IIC总线接口，速率可达1MHz。测量温湿度范围分别为是-40℃ ~ 125℃和0 ~ 100%。
+
+先贴源码以及芯片文档下载链接。
+
+一、电路组成
+
+从下图可以看到SHT3x内部集成了湿度传感器和温度传感器，通过ADC采样输入到数据处理和线性化单元，同时带有校正储存器，处理环境对器件测量的影响。通过数字接口IIC读取数据。带警报引脚，可通过修改寄存器的值设定阈值，当测量的温湿度超过阈值时它会被置位。
+
+引脚分布如下，1和4号脚是IIC总线接口；2号脚是决定地址的引脚，当ADDR接VSS时芯片地址为0x44，接VCC时芯片地址为0x45；3号脚警报引脚（当不使用时浮空），当温湿度超过设定的阈值则该脚会被置位；5号和8号脚是电源引脚；6号引脚是复位引脚（当不使用时接VDD），低电平有效；7号脚是为了封装而保留的引脚。
+
+下图是设备地址分配情况。
+
+典型电路如下，由于SCL和SDA为开漏输出，驱动能力不足，需要接上拉电阻。VDD和VSS之间接一个小电容滤除高频杂波，另外nRESET和ALERT根据情况进行选择，若不需要使用，nRESET接高电平，ALERT浮空。Die Pad接地即可。
+
+二、通讯指令说明
+
+写好IIC驱动程序后，便可以开始和SHT3x进行通讯了，下面是SHT3x的所有指令说明。
+
+（一）、单次获取数据指令
+
+单次获取数据指令（Measurement Commands for Single Shot Data Acquisition Mode）的详细数据格式如下图。首先从表格最上面开始，Repeatability指的是重复性（重复性越高精度越高，可参考手册的Sensor Performance部分），Clock Stretching指的是时钟延伸，它们的作用下面再讲述。数据流动过程如下。
+
+发送起始信号以及由高7位的器件地址和最低位的写信号（WR=0） 组成的一字节地址，等待应答信号。（注意地址位于高7位，所以传址的时候需要将地址左移一位并加上读1/写0信号，如ADDR<<1 | WR）
+
+发送指令的高字节（Most Significant Byte，MSB）并等待应答信号。
+
+发送指令的低字节（Least Significant Byte，LSB）并等待应答信号，之后发送停止信号。
+
+等待一段时间（测量正在进行）
+
+发送起始信号以及由高7位的器件地址和最低位的读信号（RD=1） 组成的一字节地址，然后根据选择的Clock Stretching从两个方向选择。假如失能了时钟延长功能，则等待非应答信号，发送停止信号，延迟一段时间（这步很重要！！延迟时间大约为50ms左右）等待转换结束，然后发送八位的应答信号并等待应答信号，之后便是逐字节分别读取温度和湿度的高字节、低字节以及CRC校验字节，每字节接收完都要发送应答信号，最后发送停止信号即可。而如果使能了是时钟延长功能，则总线的SCL由SHT3x控制，我们只需要通过while(SCL==0)阻塞程序，等待其释放总线然后MCU读取数据即可。
+
+（二）、周期获取数据指令
+
+周期获取数据指令（Measurement Commands for Periodic Data Acquisition Mode）的详细数据格式如下图。周期获取数据需要先配置读取模式然后再进行读取。
+
+1、配置模式
+
+周期读取数据的配置主要是配置重复性和每秒测量次数。数据发送的方式同上。
+
+2、读取数据
+
+读取的步骤和上述单次读取数据指令的流程类似，下面大概说一下。
+
+发送起始信号，发送写地址，等待应答信号，注意如果传感器没有测量完，它只会返回非应答信号。
+
+发送16位命令0xE000。
+
+读取初始数据
+
+（三）、加快响应时间指令
+
+加快响应时间指令（accelerated response time，ART），用于周期读取数据指令，开启后传感器开始采集频率为4Hz的数据。它的使用方法跟上述配置模式相同，在读取之前配置好就可以了。
+
+发送起始信号，发送写地址，等待应答信号
+
+发送16位命令0x2B32，等待应答信号
+
+接着继续配置或者读取数据
+
+（四）、停止周期读取数据指令
+
+停止周期读取数据指令（Break command / Stop Periodic Data Acquisition Mode），有时为了实现低功耗或暂时不需要传感器测量数据，可以通过该指令进行关闭。
+
+发送起始信号，发送写地址，等待应答信号
+
+发送16位命令0x3093，等待应答信号，发送停止信号
+
+（五）、复位
+
+复位（RESET）的方式有很多种。
+
+1、IIC接口复位
+
+当通讯设备丢失时，在接下来的信号序列将会复位串口接口，此序列仅重置接口。状态寄存器保留其内容。可以通过下面步骤实现。
+
+SDA线置位，翻转SCL线的电平9次以上
+
+接下来必须在下一个命令之前执行传输开始序列。
+
+2、软复位/重新初始化
+
+软复位/重新初始化（Soft Reset / Re-Initialization）的指令格式如下。
+
+发送起始信号，发送写地址，等待应答信号
+
+发送16位命令0x30A2，等待应答信号，发送停止信号
+
+3、一般呼叫复位指令
+
+一般呼叫复位指令（Reset through General Call）的指令格式如下。
+
+发送起始信号，发送通用呼叫地址0x00，等待应答信号
+
+发送第二个字节0x06，等待应答信号
+
+4、通过nRESET引脚复位
+
+拉低nRESET引脚的电平（至少350ns）将会产生硬复位信号重置传感器。
+
+5、硬复位
+
+重新上电。
+
+（六）、加热器开启/关闭指令
+
+该指令的用法同上，至于该加热器的作用是什么我也不清楚，明明是测温用的还要加热？！大概是想在温度很低的环境但想要它还能正常工作所以才设置这功能吧。
+
+（七）、读取状态寄存器
+
+状态寄存器包含有关加热器运行状态、警报模式以及最后一个命令的执行状态和最后一个写序列的信息。
+
+发送起始信号，发送写地址，发送16位命令
+
+发送起始信号，发送读地址，依次接收状态寄存器的高字节、低字节和CRC校验，每次接收都需要发送应答信号，直到接收的最后一个字节发送非应答信号，发送停止信号。
+
+状态寄存器每一位代表的含义如下所示。
+
+我们试一下读取状态寄存器看返回什么。可以发现二进制数1000 0000 0001 0000 1110 0001都为上面表格的默认值，至于CRC校验要根据给定公式对前两字节进行计算和比较。下面来讲CRC校验。
+
+（八）、CRC校验
+
+循环冗余校验(CRC)其实就是一种异或计算(模2运算)。获取的CRC校验码就是模2运算后的余数。
+
+CRC校验计算的代码如下。
+
+<code class="prism language-c"><span class="token keyword">static</span> u8 <span class="token function">CRC_Check</span><span class="token punctuation">(</span>u8 <span class="token operator">*</span>check_data<span class="token punctuation">,</span> u8 num<span class="token punctuation">,</span> u8 check_crc<span class="token punctuation">)</span>
+<span class="token punctuation">{</span>
+uint8_t bit<span class="token punctuation">;</span> <span class="token comment">// bit mask</span>
+uint8_t crc <span class="token operator">=</span> <span class="token number">0xFF</span><span class="token punctuation">;</span> <span class="token comment">// calculated checksum</span>
+uint8_t byteCtr<span class="token punctuation">;</span> <span class="token comment">// byte counter</span>
+
+<span class="token comment">// calculates 8-Bit checksum with given polynomial x8+x5+x4+1</span>
+<span class="token keyword">for</span><span class="token punctuation">(</span>byteCtr <span class="token operator">=</span> <span class="token number">0</span><span class="token punctuation">;</span> byteCtr <span class="token operator"><</span> num<span class="token punctuation">;</span> byteCtr<span class="token operator">++</span><span class="token punctuation">)</span>
+<span class="token punctuation">{</span>
+crc <span class="token operator">^</span><span class="token operator">=</span> <span class="token punctuation">(</span><span class="token operator">*</span><span class="token punctuation">(</span>check_data<span class="token operator">+</span>byteCtr<span class="token punctuation">)</span><span class="token punctuation">)</span><span class="token punctuation">;</span>
+<span class="token comment">//crc校验，最高位是1就^0x31</span>
+<span class="token keyword">for</span><span class="token punctuation">(</span>bit <span class="token operator">=</span> <span class="token number">8</span><span class="token punctuation">;</span> bit <span class="token operator">></span> <span class="token number">0</span><span class="token punctuation">;</span> <span class="token operator">--</span>bit<span class="token punctuation">)</span>
+<span class="token punctuation">{</span>
+<span class="token keyword">if</span><span class="token punctuation">(</span>crc <span class="token operator">&</span> <span class="token number">0x80</span><span class="token punctuation">)</span>
+crc <span class="token operator">=</span> <span class="token punctuation">(</span>crc <span class="token operator"><<</span> <span class="token number">1</span><span class="token punctuation">)</span> <span class="token operator">^</span> <span class="token number">0x31</span><span class="token punctuation">;</span>
+<span class="token keyword">else</span>
+crc <span class="token operator">=</span> <span class="token punctuation">(</span>crc <span class="token operator"><<</span> <span class="token number">1</span><span class="token punctuation">)</span><span class="token punctuation">;</span>
+<span class="token punctuation">}</span>
+<span class="token punctuation">}</span>
+<span class="token keyword">if</span><span class="token punctuation">(</span>crc<span class="token operator">==</span>check_crc<span class="token punctuation">)</span>
+<span class="token keyword">return</span> <span class="token number">1</span><span class="token punctuation">;</span>
+<span class="token keyword">else</span> 
+<span class="token keyword">return</span> <span class="token number">0</span><span class="token punctuation">;</span>
+<span class="token punctuation">}</span>
+</code>
+
+（九）、转换温湿度数据
+
+由于从传感器获取到的数据不是最终的温湿度，所以我们需要根据公式进行转换，转换公式如下，在计算之前我们要对温湿度数据进行整合。
+
+[外链图片转存失败,源站可能有防盗链机制,建议将图片保存下来直接上传(img-GoZZHJ2f-1576989980513)(en-resource://database/3360:0)]
+
+<code class="prism language-c"> tem <span class="token operator">=</span> <span class="token punctuation">(</span><span class="token punctuation">(</span>buff<span class="token punctuation">[</span><span class="token number">0</span><span class="token punctuation">]</span><span class="token operator"><<</span><span class="token number">8</span><span class="token punctuation">)</span> <span class="token operator">|</span> buff<span class="token punctuation">[</span><span class="token number">1</span><span class="token punctuation">]</span><span class="token punctuation">)</span><span class="token punctuation">;</span><span class="token comment">//温度拼接</span>
+hum <span class="token operator">=</span> <span class="token punctuation">(</span><span class="token punctuation">(</span>buff<span class="token punctuation">[</span><span class="token number">3</span><span class="token punctuation">]</span><span class="token operator"><<</span><span class="token number">8</span><span class="token punctuation">)</span> <span class="token operator">|</span> buff<span class="token punctuation">[</span><span class="token number">4</span><span class="token punctuation">]</span><span class="token punctuation">)</span><span class="token punctuation">;</span><span class="token comment">//湿度拼接</span>
+
+Temperature<span class="token operator">=</span> <span class="token punctuation">(</span><span class="token number">175.0</span><span class="token operator">*</span><span class="token punctuation">(</span><span class="token keyword">float</span><span class="token punctuation">)</span>tem<span class="token operator">/</span><span class="token number">65535.0</span><span class="token operator">-</span><span class="token number">45.0</span><span class="token punctuation">)</span> <span class="token punctuation">;</span> <span class="token comment">// T = -45 + 175 * tem / (2^16-1)</span>
+Humidity<span class="token operator">=</span> <span class="token punctuation">(</span><span class="token number">100.0</span><span class="token operator">*</span><span class="token punctuation">(</span><span class="token keyword">float</span><span class="token punctuation">)</span>hum<span class="token operator">/</span><span class="token number">65535.0</span><span class="token punctuation">)</span><span class="token punctuation">;</span> <span class="token comment">// RH = hum*100 / (2^16-1)</span>
+</code>
+
+三、代码
+
+（一）、IIC程序
+
+1、iic.c
+
+<code class="prism language-c"><span class="token macro property">#<span class="token directive keyword">include</span> <span class="token string">"iic.h"</span></span>
+
+<span class="token comment">/*
+*********************************************************************************************************
+* 函 数 名: i2c_Delay
+* 功能说明: I2C总线延迟，最快400KHz
+* 形 参：无
+* 返 回 值: 无
+*********************************************************************************************************
+*/</span>
+<span class="token keyword">static</span> <span class="token keyword">void</span> <span class="token function">i2c_Delay</span><span class="token punctuation">(</span><span class="token keyword">void</span><span class="token punctuation">)</span>
+<span class="token punctuation">{</span>
+<span class="token function">__NOP</span><span class="token punctuation">(</span><span class="token punctuation">)</span><span class="token punctuation">;</span><span class="token function">__NOP</span><span class="token punctuation">(</span><span class="token punctuation">)</span><span class="token punctuation">;</span><span class="token function">__NOP</span><span class="token punctuation">(</span><span class="token punctuation">)</span><span class="token punctuation">;</span><span class="token function">__NOP</span><span class="token punctuation">(</span><span class="token punctuation">)</span><span class="token punctuation">;</span> <span class="token function">__NOP</span><span class="token punctuation">(</span><span class="token punctuation">)</span><span class="token punctuation">;</span><span class="token function">__NOP</span><span class="token punctuation">(</span><span class="token punctuation">)</span><span class="token punctuation">;</span><span class="token function">__NOP</span><span class="token punctuation">(</span><span class="token punctuation">)</span><span class="token punctuation">;</span><span class="token function">__NOP</span><span class="token punctuation">(</span><span class="token punctuation">)</span><span class="token punctuation">;</span>
+
+<span class="token punctuation">}</span>
+
+<span class="token comment">/*
+*********************************************************************************************************
+* 函 数 名: i2c_Start
+* 功能说明: CPU发起I2C总线启动信号
+* 形 参：无
+* 返 回 值: 无
+*********************************************************************************************************
+*/</span>
+<span class="token keyword">void</span> <span class="token function">i2c_Start</span><span class="token punctuation">(</span><span class="token keyword">void</span><span class="token punctuation">)</span>
+<span class="token punctuation">{</span>
+<span class="token comment">/* 当SCL高电平时，SDA出现一个下跳沿表示I2C总线启动信号 */</span>
+<span class="token function">I2C_SDA_1</span><span class="token punctuation">(</span><span class="token punctuation">)</span><span class="token punctuation">;</span>
+<span class="token function">I2C_SCL_1</span><span class="token punctuation">(</span><span class="token punctuation">)</span><span class="token punctuation">;</span>
+<span class="token function">i2c_Delay</span><span class="token punctuation">(</span><span class="token punctuation">)</span><span class="token punctuation">;</span>
+<span class="token function">I2C_SDA_0</span><span class="token punctuation">(</span><span class="token punctuation">)</span><span class="token punctuation">;</span>
+<span class="token function">i2c_Delay</span><span class="token punctuation">(</span><span class="token punctuation">)</span><span class="token punctuation">;</span>
+<span class="token function">I2C_SCL_0</span><span class="token punctuation">(</span><span class="token punctuation">)</span><span class="token punctuation">;</span>
+<span class="token function">i2c_Delay</span><span class="token punctuation">(</span><span class="token punctuation">)</span><span class="token punctuation">;</span>
+<span class="token punctuation">}</span>
+
+<span class="token comment">/*
+*********************************************************************************************************
+* 函 数 名: i2c_Start
+* 功能说明: CPU发起I2C总线停止信号
+* 形 参：无
+* 返 回 值: 无
+*********************************************************************************************************
+*/</span>
+<span class="token keyword">void</span> <span class="token function">i2c_Stop</span><span class="token punctuation">(</span><span class="token keyword">void</span><span class="token punctuation">)</span>
+<span class="token punctuation">{</span>
+<span class="token comment">/* 当SCL高电平时，SDA出现一个上跳沿表示I2C总线停止信号 */</span>
+<span class="token function">I2C_SDA_0</span><span class="token punctuation">(</span><span class="token punctuation">)</span><span class="token punctuation">;</span>
+<span class="token function">I2C_SCL_1</span><span class="token punctuation">(</span><span class="token punctuation">)</span><span class="token punctuation">;</span>
+<span class="token function">i2c_Delay</span><span class="token punctuation">(</span><span class="token punctuation">)</span><span class="token punctuation">;</span>
+<span class="token function">I2C_SDA_1</span><span class="token punctuation">(</span><span class="token punctuation">)</span><span class="token punctuation">;</span>
+<span class="token punctuation">}</span>
+
+<span class="token comment">/*
+*********************************************************************************************************
+* 函 数 名: i2c_SendByte
+* 功能说明: CPU向I2C总线设备发送8bit数据
+* 形 参：_ucByte ： 等待发送的字节
+* 返 回 值: 无
+*********************************************************************************************************
+*/</span>
+<span class="token keyword">void</span> <span class="token function">i2c_SendByte</span><span class="token punctuation">(</span>uint8_t _ucByte<span class="token punctuation">)</span>
+<span class="token punctuation">{</span>
+uint8_t i<span class="token punctuation">;</span>
+
+<span class="token comment">/* 先发送字节的高位bit7 */</span>
+<span class="token keyword">for</span> <span class="token punctuation">(</span>i <span class="token operator">=</span> <span class="token number">0</span><span class="token punctuation">;</span> i <span class="token operator"><</span> <span class="token number">8</span><span class="token punctuation">;</span> i<span class="token operator">++</span><span class="token punctuation">)</span>
+<span class="token punctuation">{</span>
+<span class="token keyword">if</span> <span class="token punctuation">(</span>_ucByte <span class="token operator">&</span> <span class="token number">0x80</span><span class="token punctuation">)</span>
+<span class="token punctuation">{</span>
+<span class="token function">I2C_SDA_1</span><span class="token punctuation">(</span><span class="token punctuation">)</span><span class="token punctuation">;</span>
+<span class="token punctuation">}</span>
+<span class="token keyword">else</span>
+<span class="token punctuation">{</span>
+<span class="token function">I2C_SDA_0</span><span class="token punctuation">(</span><span class="token punctuation">)</span><span class="token punctuation">;</span>
+<span class="token punctuation">}</span>
+<span class="token function">i2c_Delay</span><span class="token punctuation">(</span><span class="token punctuation">)</span><span class="token punctuation">;</span>
+<span class="token function">I2C_SCL_1</span><span class="token punctuation">(</span><span class="token punctuation">)</span><span class="token punctuation">;</span>
+<span class="token function">i2c_Delay</span><span class="token punctuation">(</span><span class="token punctuation">)</span><span class="token punctuation">;</span>
+<span class="token function">I2C_SCL_0</span><span class="token punctuation">(</span><span class="token punctuation">)</span><span class="token punctuation">;</span>
+<span class="token keyword">if</span> <span class="token punctuation">(</span>i <span class="token operator">==</span> <span class="token number">7</span><span class="token punctuation">)</span>
+<span class="token punctuation">{</span>
+<span class="token function">I2C_SDA_1</span><span class="token punctuation">(</span><span class="token punctuation">)</span><span class="token punctuation">;</span> <span class="token comment">// 释放总线</span>
+<span class="token punctuation">}</span>
+_ucByte <span class="token operator"><<=</span> <span class="token number">1</span><span class="token punctuation">;</span> <span class="token comment">/* 左移一个bit */</span>
+<span class="token function">i2c_Delay</span><span class="token punctuation">(</span><span class="token punctuation">)</span><span class="token punctuation">;</span>
+<span class="token punctuation">}</span>
+<span class="token punctuation">}</span>
+
+<span class="token comment">/*
+*********************************************************************************************************
+* 函 数 名: i2c_ReadByte
+* 功能说明: CPU从I2C总线设备读取8bit数据
+* 形 参：无
+* 返 回 值: 读到的数据
+*********************************************************************************************************
+*/</span>
+uint8_t <span class="token function">i2c_ReadByte</span><span class="token punctuation">(</span>u8 ack<span class="token punctuation">)</span>
+<span class="token punctuation">{</span>
+uint8_t i<span class="token punctuation">;</span>
+uint8_t value<span class="token punctuation">;</span>
+
+<span class="token comment">/* 读到第1个bit为数据的bit7 */</span>
+value <span class="token operator">=</span> <span class="token number">0</span><span class="token punctuation">;</span>
+<span class="token keyword">for</span> <span class="token punctuation">(</span>i <span class="token operator">=</span> <span class="token number">0</span><span class="token punctuation">;</span> i <span class="token operator"><</span> <span class="token number">8</span><span class="token punctuation">;</span> i<span class="token operator">++</span><span class="token punctuation">)</span>
+<span class="token punctuation">{</span> 
+value <span class="token operator"><<=</span> <span class="token number">1</span><span class="token punctuation">;</span>
+<span class="token function">I2C_SCL_1</span><span class="token punctuation">(</span><span class="token punctuation">)</span><span class="token punctuation">;</span>
+<span class="token function">i2c_Delay</span><span class="token punctuation">(</span><span class="token punctuation">)</span><span class="token punctuation">;</span>
+<span class="token keyword">if</span> <span class="token punctuation">(</span><span class="token function">I2C_SDA_READ</span><span class="token punctuation">(</span><span class="token punctuation">)</span><span class="token punctuation">)</span>
+<span class="token punctuation">{</span>
+value<span class="token operator">++</span><span class="token punctuation">;</span>
+<span class="token punctuation">}</span>
+<span class="token function">I2C_SCL_0</span><span class="token punctuation">(</span><span class="token punctuation">)</span><span class="token punctuation">;</span>
+<span class="token function">i2c_Delay</span><span class="token punctuation">(</span><span class="token punctuation">)</span><span class="token punctuation">;</span>
+<span class="token punctuation">}</span>
+<span class="token keyword">if</span><span class="token punctuation">(</span>ack<span class="token operator">==</span><span class="token number">0</span><span class="token punctuation">)</span>
+<span class="token function">i2c_NAck</span><span class="token punctuation">(</span><span class="token punctuation">)</span><span class="token punctuation">;</span>
+<span class="token keyword">else</span>
+<span class="token function">i2c_Ack</span><span class="token punctuation">(</span><span class="token punctuation">)</span><span class="token punctuation">;</span>
+<span class="token keyword">return</span> value<span class="token punctuation">;</span>
+<span class="token punctuation">}</span>
+
+<span class="token comment">/*
+*********************************************************************************************************
+* 函 数 名: i2c_WaitAck
+* 功能说明: CPU产生一个时钟，并读取器件的ACK应答信号
+* 形 参：无
+* 返 回 值: 返回0表示正确应答，1表示无器件响应
+*********************************************************************************************************
+*/</span>
+uint8_t <span class="token function">i2c_WaitAck</span><span class="token punctuation">(</span><span class="token keyword">void</span><span class="token punctuation">)</span>
+<span class="token punctuation">{</span>
+uint8_t try_time <span class="token operator">=</span> <span class="token number">100</span><span class="token punctuation">;</span><span class="token comment">//连接超时次数</span>
+
+<span class="token function">I2C_SDA_1</span><span class="token punctuation">(</span><span class="token punctuation">)</span><span class="token punctuation">;</span> <span class="token comment">//CPU释放SDA总线</span>
+<span class="token function">i2c_Delay</span><span class="token punctuation">(</span><span class="token punctuation">)</span><span class="token punctuation">;</span>
+<span class="token function">I2C_SCL_1</span><span class="token punctuation">(</span><span class="token punctuation">)</span><span class="token punctuation">;</span> <span class="token comment">//CPU驱动SCL = 1, 此时器件会返回ACK应答</span>
+<span class="token function">i2c_Delay</span><span class="token punctuation">(</span><span class="token punctuation">)</span><span class="token punctuation">;</span> 
+
+<span class="token keyword">while</span><span class="token punctuation">(</span><span class="token function">I2C_SDA_READ</span><span class="token punctuation">(</span><span class="token punctuation">)</span><span class="token punctuation">)</span><span class="token comment">//等待SHT30应答</span>
+<span class="token punctuation">{</span>
+try_time<span class="token operator">--</span><span class="token punctuation">;</span>
+<span class="token function">i2c_Delay</span><span class="token punctuation">(</span><span class="token punctuation">)</span><span class="token punctuation">;</span> 
+<span class="token keyword">if</span><span class="token punctuation">(</span>try_time<span class="token operator">==</span><span class="token number">0</span><span class="token punctuation">)</span><span class="token comment">//超时，无响应</span>
+<span class="token punctuation">{</span>
+<span class="token function">I2C_SCL_0</span><span class="token punctuation">(</span><span class="token punctuation">)</span><span class="token punctuation">;</span>
+<span class="token function">i2c_Delay</span><span class="token punctuation">(</span><span class="token punctuation">)</span><span class="token punctuation">;</span>
+<span class="token keyword">return</span> <span class="token number">1</span><span class="token punctuation">;</span>
+<span class="token punctuation">}</span>
+<span class="token punctuation">}</span>
+<span class="token function">I2C_SCL_0</span><span class="token punctuation">(</span><span class="token punctuation">)</span><span class="token punctuation">;</span>
+<span class="token function">i2c_Delay</span><span class="token punctuation">(</span><span class="token punctuation">)</span><span class="token punctuation">;</span> 
+<span class="token keyword">return</span> <span class="token number">0</span><span class="token punctuation">;</span>
+<span class="token punctuation">}</span>
+
+<span class="token comment">/*
+*********************************************************************************************************
+* 函 数 名: i2c_Ack
+* 功能说明: CPU产生一个ACK信号
+* 形 参：无
+* 返 回 值: 无
+*********************************************************************************************************
+*/</span>
+<span class="token keyword">void</span> <span class="token function">i2c_Ack</span><span class="token punctuation">(</span><span class="token keyword">void</span><span class="token punctuation">)</span>
+<span class="token punctuation">{</span>
+<span class="token function">I2C_SDA_0</span><span class="token punctuation">(</span><span class="token punctuation">)</span><span class="token punctuation">;</span> <span class="token comment">/* CPU驱动SDA = 0 */</span>
+<span class="token function">i2c_Delay</span><span class="token punctuation">(</span><span class="token punctuation">)</span><span class="token punctuation">;</span>
+<span class="token function">I2C_SCL_1</span><span class="token punctuation">(</span><span class="token punctuation">)</span><span class="token punctuation">;</span> <span class="token comment">/* CPU产生1个时钟 */</span>
+<span class="token function">i2c_Delay</span><span class="token punctuation">(</span><span class="token punctuation">)</span><span class="token punctuation">;</span>
+<span class="token function">I2C_SCL_0</span><span class="token punctuation">(</span><span class="token punctuation">)</span><span class="token punctuation">;</span>
+<span class="token function">i2c_Delay</span><span class="token punctuation">(</span><span class="token punctuation">)</span><span class="token punctuation">;</span>
+<span class="token function">I2C_SDA_1</span><span class="token punctuation">(</span><span class="token punctuation">)</span><span class="token punctuation">;</span> <span class="token comment">/* CPU释放SDA总线 */</span>
+<span class="token punctuation">}</span>
+
+<span class="token comment">/*
+*********************************************************************************************************
+* 函 数 名: i2c_NAck
+* 功能说明: CPU产生1个NACK信号
+* 形 参：无
+* 返 回 值: 无
+*********************************************************************************************************
+*/</span>
+<span class="token keyword">void</span> <span class="token function">i2c_NAck</span><span class="token punctuation">(</span><span class="token keyword">void</span><span class="token punctuation">)</span>
+<span class="token punctuation">{</span>
+<span class="token function">I2C_SDA_1</span><span class="token punctuation">(</span><span class="token punctuation">)</span><span class="token punctuation">;</span> <span class="token comment">/* CPU驱动SDA = 1 */</span>
+<span class="token function">i2c_Delay</span><span class="token punctuation">(</span><span class="token punctuation">)</span><span class="token punctuation">;</span>
+<span class="token function">I2C_SCL_1</span><span class="token punctuation">(</span><span class="token punctuation">)</span><span class="token punctuation">;</span> <span class="token comment">/* CPU产生1个时钟 */</span>
+<span class="token function">i2c_Delay</span><span class="token punctuation">(</span><span class="token punctuation">)</span><span class="token punctuation">;</span>
+<span class="token function">I2C_SCL_0</span><span class="token punctuation">(</span><span class="token punctuation">)</span><span class="token punctuation">;</span>
+<span class="token function">i2c_Delay</span><span class="token punctuation">(</span><span class="token punctuation">)</span><span class="token punctuation">;</span>
+<span class="token punctuation">}</span>
+
+<span class="token comment">/*
+*********************************************************************************************************
+* 函 数 名: i2c_GPIO_Config
+* 功能说明: 配置I2C总线的GPIO，采用模拟IO的方式实现
+* 形 参：无
+* 返 回 值: 无
+*********************************************************************************************************
+*/</span>
+<span class="token keyword">void</span> <span class="token function">i2c_GPIO_Config</span><span class="token punctuation">(</span><span class="token keyword">void</span><span class="token punctuation">)</span>
+<span class="token punctuation">{</span>
+<span class="token comment">//个人觉得程序初始化就是要通俗易懂，所以习惯用库函数进行</span>
+<span class="token comment">//但是像改变IIC引脚电平状态，由于需要频繁操作，所以最好还是使用寄存器操作</span>
+GPIO_InitTypeDef GPIO_InitStrcuture<span class="token punctuation">;</span>
+
+<span class="token function">RCC_APB2PeriphClockCmd</span><span class="token punctuation">(</span>IIC_CLOCK<span class="token punctuation">,</span>ENABLE<span class="token punctuation">)</span><span class="token punctuation">;</span>
+
+GPIO_InitStrcuture<span class="token punctuation">.</span>GPIO_Mode <span class="token operator">=</span> GPIO_Mode_Out_OD<span class="token punctuation">;</span><span class="token comment">//开漏输出</span>
+GPIO_InitStrcuture<span class="token punctuation">.</span>GPIO_Pin <span class="token operator">=</span> IIC_SDA_PIN<span class="token operator">|</span>IIC_SCL_PIN<span class="token punctuation">;</span>
+GPIO_InitStrcuture<span class="token punctuation">.</span>GPIO_Speed <span class="token operator">=</span> GPIO_Speed_50MHz<span class="token punctuation">;</span>
+<span class="token function">GPIO_Init</span><span class="token punctuation">(</span>IIC_GPIO<span class="token punctuation">,</span><span class="token operator">&</span>GPIO_InitStrcuture<span class="token punctuation">)</span><span class="token punctuation">;</span>
+<span class="token punctuation">}</span>
+<span class="token comment">/*
+*********************************************************************************************************
+* 函 数 名: i2c_CheckDevice
+* 功能说明: 检测I2C总线设备，CPU向发送设备地址，然后读取设备应答来判断该设备是否存在
+* 形 参：_Address：设备的I2C总线地址
+* 返 回 值: 返回值 0 表示正确， 返回1表示未探测到
+*********************************************************************************************************
+*/</span>
+uint8_t <span class="token function">i2c_CheckDevice</span><span class="token punctuation">(</span>uint8_t _Address<span class="token punctuation">)</span>
+<span class="token punctuation">{</span>
+uint8_t ucAck<span class="token punctuation">;</span>
+<span class="token function">i2c_GPIO_Config</span><span class="token punctuation">(</span><span class="token punctuation">)</span><span class="token punctuation">;</span> <span class="token comment">/* 配置GPIO */</span>
+<span class="token function">i2c_Start</span><span class="token punctuation">(</span><span class="token punctuation">)</span><span class="token punctuation">;</span> <span class="token comment">/* 发送启动信号 */</span>
+
+<span class="token comment">/* 发送设备地址+读写控制bit（0 = w， 1 = r) bit7 先传 */</span>
+<span class="token function">i2c_SendByte</span><span class="token punctuation">(</span>_Address<span class="token operator">|</span>I2C_WR<span class="token punctuation">)</span><span class="token punctuation">;</span>
+ucAck <span class="token operator">=</span> <span class="token function">i2c_WaitAck</span><span class="token punctuation">(</span><span class="token punctuation">)</span><span class="token punctuation">;</span> <span class="token comment">/* 检测设备的ACK应答 */</span>
+
+<span class="token function">i2c_Stop</span><span class="token punctuation">(</span><span class="token p
+
+[… truncated 47514 chars …]

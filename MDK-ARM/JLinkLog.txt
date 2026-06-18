@@ -1,0 +1,61 @@
+T41D4 000:012.216   SEGGER J-Link V7.50 Log File
+T41D4 000:012.487   DLL Compiled: Jul  1 2021 17:37:28
+T41D4 000:012.502   Logging started @ 2026-06-17 09:25
+T41D4 000:012.550 - 12.557ms
+T41D4 000:012.585 JLINK_SetWarnOutHandler(...)
+T41D4 000:012.602 - 0.024ms
+T41D4 000:012.624 JLINK_OpenEx(...)
+T41D4 000:015.682   Firmware: J-Link V9 compiled May  7 2021 16:26:12
+T41D4 000:016.415   Firmware: J-Link V9 compiled May  7 2021 16:26:12
+T41D4 000:016.781   Decompressing FW timestamp took 288 us
+T41D4 000:025.166   Hardware: V9.30
+T41D4 000:025.208   S/N: 636340074
+T41D4 000:025.221   OEM: SEGGER
+T41D4 000:025.232   Feature(s): RDI, GDB, FlashDL, FlashBP, JFlash
+T41D4 000:027.267   TELNET listener socket opened on port 19021
+T41D4 000:027.500   WEBSRV Starting webserver
+T41D4 000:027.697   WEBSRV Webserver running on local port 19080
+T41D4 000:027.721 - 15.103ms returns "O.K."
+T41D4 000:027.761 JLINK_GetEmuCaps()
+T41D4 000:027.776 - 0.021ms returns 0xB9FF7BBF
+T41D4 000:027.801 JLINK_TIF_GetAvailable(...)
+T41D4 000:028.170 - 0.381ms
+T41D4 000:028.192 JLINK_SetErrorOutHandler(...)
+T41D4 000:028.207 - 0.021ms
+T41D4 000:028.281 JLINK_ExecCommand("ProjectFile = "D:\project\ÎÂÊª¶È\ÎÂÊª¶È\°®ÎÝÊÊÎÂÊª¶È×ª½Ó°å\HT_CIU32 - 8p - °®ÎÝÊÊSHT3X×ª½Ó°å\MDK-ARM\JLinkSettings.ini"", ...). 
+T41D4 000:050.675   Ref file found at: D:\download\Keil\ARM\Segger\JLinkDevices.ref
+T41D4 000:052.063   REF file references invalid XML file: D:\download\J-Link\JLinkDevices.xml
+T41D4 000:076.965   Device "CORTEX-M0+" selected.
+T41D4 000:077.713 - 49.444ms returns 0x00
+T41D4 000:106.877 JLINK_ExecCommand("Device = CIU32F003J5Sx", ...). 
+T41D4 000:124.934   Device "CORTEX-M0+" selected.
+T41D4 000:125.800 - 18.900ms returns 0x00
+T41D4 000:125.841 JLINK_GetHardwareVersion()
+T41D4 000:125.857 - 0.023ms returns 93000
+T41D4 000:125.873 JLINK_GetDLLVersion()
+T41D4 000:125.896 - 0.030ms returns 75000
+T41D4 000:125.914 JLINK_GetOEMString(...)
+T41D4 000:125.937 JLINK_GetFirmwareString(...)
+T41D4 000:125.951 - 0.021ms
+T41D4 000:168.579 JLINK_GetDLLVersion()
+T41D4 000:168.608 - 0.033ms returns 75000
+T41D4 000:168.619 JLINK_GetCompileDateTime()
+T41D4 000:168.627 - 0.011ms
+T41D4 000:180.148 JLINK_GetFirmwareString(...)
+T41D4 000:180.181 - 0.037ms
+T41D4 000:190.342 JLINK_GetHardwareVersion()
+T41D4 000:190.379 - 0.044ms returns 93000
+T41D4 000:202.274 JLINK_GetSN()
+T41D4 000:202.320 - 0.052ms returns 636340074
+T41D4 000:213.786 JLINK_GetOEMString(...)
+T41D4 000:234.617 JLINK_TIF_Select(JLINKARM_TIF_SWD)
+T41D4 000:236.305 - 1.699ms returns 0x00
+T41D4 000:236.325 JLINK_HasError()
+T41D4 000:236.367 JLINK_SetSpeed(5000)
+T41D4 000:236.791 - 0.440ms
+T41D4 000:236.819 JLINK_GetId()
+T41D4 001:049.340 - 812.556ms returns 0x00000000
+T41D4 002:841.157 JLINK_Close()
+T41D4 002:881.820 - 40.697ms
+T41D4 002:881.862   
+T41D4 002:881.873   Closed
